@@ -1,0 +1,225 @@
+diff --git a/desktop/macos/Info.plist b/desktop/macos/Info.plist
+new file mode 100644
+index 00000000..c50162ae
+--- /dev/null
++++ b/desktop/macos/Info.plist
+@@ -0,0 +1,11 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<plist version="1.0"><dict>
++<key>CFBundleExecutable</key><string>PaperclipLocal</string>
++<key>CFBundleIdentifier</key><string>local.paperclip.desktop</string>
++<key>CFBundleName</key><string>Paperclip Local</string>
++<key>CFBundleVersion</key><string>1</string>
++<key>CFBundleShortVersionString</key><string>0.1.0</string>
++<key>CFBundlePackageType</key><string>APPL</string>
++<key>LSUIElement</key><true/>
++<key>LSMinimumSystemVersion</key><string>13.0</string>
++</dict></plist>
+diff --git a/desktop/macos/README.md b/desktop/macos/README.md
+new file mode 100644
+index 00000000..1680659a
+--- /dev/null
++++ b/desktop/macos/README.md
+@@ -0,0 +1,19 @@
++# Paperclip Local for Apple Silicon
++
++This experimental menu bar app runs the standard Paperclip server with embedded PostgreSQL and the built web dashboard on http://127.0.0.1:3197. The app uses authenticated private mode. Other local Paperclip instances remain separate.
++
++## First launch
++
++Drag Paperclip Local to Applications and open it. Allow space for both the app and the extracted runtime (about 7 GB total before user data). The menu bar shows startup progress. Wait for the browser to open, create an account, then claim the instance before anyone else on the Mac does. Connect your model separately.
++
++Use Mac access to remember a folder and copy its path into a project's workspace settings. System Settings controls OS permissions separately. This does not grant unrestricted agent access. Use Quit Paperclip to stop the server. Closing the browser leaves it running.
++
++Runtime, logs, secrets and database live under ~/Library/Application Support/Paperclip Local. Keep this folder private. Back it up while the app is stopped. No existing board is migrated. If startup fails, check the menu's server log and port 3197. Do not publish logs or credentials.
++
++## Build and test
++
++Use a clean checkout on Apple Silicon with Xcode Command Line Tools, Node 24, pnpm 9.15.4 and the runner's Rust toolchain. Run `bash desktop/macos/build.sh` from the repository root. The output is signed ad hoc for local development. It has no Developer ID or notarization. Review packaged dependencies, license notices and signing before distribution.
++
++Test with a fresh macOS user. Verify the menu opens the dashboard only in authenticated private mode, anonymous company access fails, account creation and login work, logout ends the session, and quitting and reopening retains data. Also test with a second embedded PostgreSQL instance active. The desktop-only file limit reduces PostgreSQL descriptor usage on macOS.
++
++Known limitations include a large runtime archive containing development dependencies, fixed HTTP port, no automatic update or migration from other installations, and no automatic installation of external provider CLIs.
+diff --git a/desktop/macos/build.sh b/desktop/macos/build.sh
+new file mode 100644
+index 00000000..8107654e
+--- /dev/null
++++ b/desktop/macos/build.sh
+@@ -0,0 +1,24 @@
++#!/bin/bash
++set -euo pipefail
++cd "$(dirname "$0")/../.."
++[[ "$(uname -m)" == arm64 ]]
++out="$(mktemp -d "${TMPDIR:-/tmp}/paperclip.XXXXXXXX")"
++bundle="$out/image/Paperclip Local.app"
++c="$bundle/Contents"
++mkdir -p "$c/MacOS"
++pnpm install --frozen-lockfile
++pnpm --filter @paperclipai/paperclip-runner build:typescript
++pnpm --filter @paperclipai/paperclip-runner build:binary
++pnpm --filter @paperclipai/plugin-sdk build
++pnpm --filter @paperclipai/ui build
++bash desktop/macos/runtime.sh "$c/Resources"
++git rev-parse --short HEAD > "$c/Resources/version"
++cp desktop/macos/start.sh "$c/Resources/"
++cp desktop/macos/Info.plist "$c/"
++swiftc desktop/macos/main.swift -o "$c/MacOS/PaperclipLocal"
++ln -s /Applications "$out/image/Applications"
++codesign --force --sign - "$bundle"
++codesign --verify --strict "$bundle"
++hdiutil create -volname "Paperclip Local" -srcfolder "$out/image" -format UDZO -imagekey zlib-level=1 "$out/Paperclip-Local-arm64.dmg"
++hdiutil verify "$out/Paperclip-Local-arm64.dmg"
++echo "$out/Paperclip-Local-arm64.dmg"
+diff --git a/desktop/macos/main.swift b/desktop/macos/main.swift
+new file mode 100644
+index 00000000..5f9243dc
+--- /dev/null
++++ b/desktop/macos/main.swift
+@@ -0,0 +1,81 @@
++import Cocoa
++final class Controller: NSObject, NSApplicationDelegate {
++    let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Paperclip Local")
++    let base = URL(string:"http://127.0.0.1:3197")!
++    let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
++    let server = Process()
++    var timer: Timer?
++    var quitting = false
++    var ready = false
++    func applicationDidFinishLaunching(_ notification: Notification) {
++        item.button?.title = "Paperclip · Starting"
++        let menu = NSMenu()
++        for (label,action) in [("Open Paperclip",#selector(openBoard)),("Choose project folder…",#selector(choose)),("Open project folder",#selector(folder)),("Mac access…",#selector(accessPanel)),("Show server log",#selector(log)),("Quit Paperclip",#selector(quit))] {
++            menu.addItem(withTitle:label,action:action,keyEquivalent:"").target = self
++        }
++        item.menu = menu
++        server.executableURL = URL(fileURLWithPath:"/bin/bash")
++        server.arguments = [Bundle.main.resourceURL!.appendingPathComponent("start.sh").path,root.path]
++        server.environment = ["HOME":NSHomeDirectory(),"USER":NSUserName(),"TMPDIR":NSTemporaryDirectory(),"PATH":"/usr/bin:/bin:/usr/sbin:/sbin","LANG":"en_US.UTF-8"]
++        server.terminationHandler = { _ in DispatchQueue.main.async {
++            if self.quitting { NSApp.reply(toApplicationShouldTerminate:true) }
++            else { self.timer?.invalidate(); self.ready = false; self.item.button?.title = "Paperclip · Stopped"; self.alert("Server stopped","Check the server log and make sure port 3197 is free. Quit and relaunch to retry.") }
++        }}
++        do { try server.run() } catch { alert("Launch failed",error.localizedDescription); return }
++        timer = Timer.scheduledTimer(withTimeInterval:2,repeats:true) { _ in self.check() }
++    }
++    func check() {
++        URLSession.shared.dataTask(with:base.appendingPathComponent("api/health")) { data,_,_ in
++            guard let data = data, let info = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
++                  info["deploymentMode"] as? String == "authenticated", info["deploymentExposure"] as? String == "private",
++                  info["status"] as? String == "ok" else { return }
++            DispatchQueue.main.async {
++                guard self.server.isRunning, !self.ready, !self.quitting else { return }
++                self.ready = true; self.timer?.invalidate(); self.item.button?.title = "Paperclip"; self.openBoard()
++            }
++        }.resume()
++    }
++    func alert(_ title:String,_ detail:String) {
++        NSApp.activate(ignoringOtherApps:true)
++        let a = NSAlert(); a.messageText = title; a.informativeText = detail; a.runModal()
++    }
++    @objc func openBoard() {
++        if ready { NSWorkspace.shared.open(base) }
++        else { alert("Paperclip is not ready","First launch unpacks the runtime. The dashboard opens automatically when authentication is ready.") }
++    }
++    @objc func choose() {
++        NSApp.activate(ignoringOtherApps:true)
++        let p = NSOpenPanel(); p.canChooseFiles = false; p.canChooseDirectories = true
++        p.prompt = "Remember folder"
++        if p.runModal() == .OK, let url = p.url {
++            UserDefaults.standard.set(url.path,forKey:"folder")
++            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(url.path,forType:.string)
++            alert("Folder path copied","Paste it into the project's local workspace path in Paperclip. This shortcut does not change agent permissions.")
++        }
++    }
++    @objc func folder() {
++        if let path = UserDefaults.standard.string(forKey:"folder") { NSWorkspace.shared.open(URL(fileURLWithPath:path)) } else { choose() }
++    }
++    @objc func accessPanel() {
++        NSApp.activate(ignoringOtherApps:true)
++        let a = NSAlert(); a.messageText = "Mac access"
++        a.informativeText = "Choose a folder for your project or review permissions in System Settings. Only grant access needed by a trusted tool. macOS controls each permission separately. Agent sandbox settings still apply."
++        for label in ["Choose folder…","Files and Folders","Accessibility","Cancel"] { a.addButton(withTitle:label) }
++        switch a.runModal().rawValue {
++        case 1000: choose()
++        case 1001: NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!)
++        case 1002: NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
++        default: break
++        }
++    }
++    @objc func log() { NSWorkspace.shared.open(root.appendingPathComponent("server.log")) }
++    @objc func quit() { NSApp.terminate(nil) }
++    func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
++        if !server.isRunning { return .terminateNow }
++        quitting = true; server.terminate(); return .terminateLater
++    }
++}
++let app = NSApplication.shared
++let delegate = Controller()
++app.delegate = delegate
++app.run()
+diff --git a/desktop/macos/runtime.sh b/desktop/macos/runtime.sh
+new file mode 100644
+index 00000000..d7b185e6
+--- /dev/null
++++ b/desktop/macos/runtime.sh
+@@ -0,0 +1,9 @@
++#!/bin/bash
++set -euo pipefail
++cd "$(dirname "$0")/../.."
++dest="$1"
++mkdir -p "$dest"
++cp "$(command -v node)" "$dest/node"
++cp LICENSE "$dest/LICENSE"
++export COPYFILE_DISABLE=1
++tar --exclude='.git' --exclude='.env' --exclude='.env.local' --exclude='*/runner/target' --exclude='*/.vite' --exclude='*/.cache' --exclude='*.log' --exclude='*/.DS_Store' --exclude='*/.paperclip' -cf "$dest/runtime.tar" node_modules server ui/dist ui/package.json packages skills skills-releases scripts cli package.json tsconfig*.json pnpm-workspace.yaml
+diff --git a/desktop/macos/start.sh b/desktop/macos/start.sh
+new file mode 100644
+index 00000000..e236ccb6
+--- /dev/null
++++ b/desktop/macos/start.sh
+@@ -0,0 +1,31 @@
++#!/bin/bash
++set -euo pipefail
++umask 077
++res="$(cd "$(dirname "$0")" && pwd)"
++root="$1"
++mkdir -p "$root"
++cd "$root"
++exec >> "$root/server.log" 2>&1
++export PATH="$res:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
++release="$(cat "$res/version")"
++app="$root/runtime-$release"
++if [[ ! -f "$app/.installed" ]]; then
++  stage="$(mktemp -d "$root/setup.XXXXXXXX")"
++  tar -xf "$res/runtime.tar" -C "$stage"
++  test -x "$stage/packages/paperclip-runner/dist/bin/paperclip-runnerd"
++  touch "$stage/.installed"
++  mv "$stage" "$app"
++fi
++if [[ ! -s auth.key ]]; then
++  /usr/bin/openssl rand -hex 32 > auth.key
++fi
++export PAPERCLIP_HOME="$root/data" PAPERCLIP_AUTH_SECRET="$(cat auth.key)"
++export BETTER_AUTH_SECRET="$PAPERCLIP_AUTH_SECRET"
++export PAPERCLIP_DESKTOP=1
++export PAPERCLIP_DEPLOYMENT_MODE=authenticated PAPERCLIP_DEPLOYMENT_EXPOSURE=private
++export HOST=127.0.0.1 PORT=3197 PAPERCLIP_BIND=loopback
++export PAPERCLIP_AUTH_PUBLIC_BASE_URL=http://127.0.0.1:3197
++export PAPERCLIP_UI_DEV_MIDDLEWARE=false PAPERCLIP_MIGRATION_AUTO_APPLY=true
++export PAPERCLIP_RUNNER_BINARY="$app/packages/paperclip-runner/dist/bin/paperclip-runnerd"
++cd "$app/server"
++exec "$res/node" --import tsx src/index.ts
+diff --git a/server/src/index.ts b/server/src/index.ts
+index 5a990ad0..0929b586 100644
+--- a/server/src/index.ts
++++ b/server/src/index.ts
+@@ -692,6 +692,9 @@ async function startServerWithDatabaseTeardown(
+         port = detectedPort;
+         logger.info(`Using embedded PostgreSQL because no DATABASE_URL set (dataDir=${dataDir}, port=${port})`);
+         const createEmbeddedPostgres = () => new EmbeddedPostgres({
++          ...(process.platform === "darwin" && process.env.PAPERCLIP_DESKTOP === "1"
++            ? { postgresFlags: ["-c", "max_files_per_process=128"] }
++            : {}),
+           databaseDir: dataDir,
+           user: "paperclip",
+           password: "paperclip",
