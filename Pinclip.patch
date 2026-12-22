@@ -7980,7 +7980,7 @@ index 00000000..d7b185e6
 +tar --exclude='.git' --exclude='.env' --exclude='.env.local' --exclude='*/runner/target' --exclude='*/.vite' --exclude='*/.cache' --exclude='*.log' --exclude='*/.DS_Store' --exclude='*/.paperclip' -cf "$dest/runtime.tar" node_modules server ui/dist ui/package.json packages skills skills-releases scripts cli package.json tsconfig*.json pnpm-workspace.yaml
 diff --git a/desktop/macos/start.sh b/desktop/macos/start.sh
 new file mode 100644
-index 00000000..c6750a44
+index 00000000..83633ba5
 --- /dev/null
 +++ b/desktop/macos/start.sh
 @@ -0,0 +1,31 @@
@@ -8007,7 +8007,7 @@ index 00000000..c6750a44
 +fi
 +export PAPERCLIP_HOME="$root/data" PAPERCLIP_AUTH_SECRET="$(cat auth.key)"
 +export BETTER_AUTH_SECRET="$PAPERCLIP_AUTH_SECRET"
-+export PAPERCLIP_DESKTOP=1
++export PAPERCLIP_DESKTOP=1 PAPERCLIP_INSTANCE_ID=pinclip
 +export PAPERCLIP_DEPLOYMENT_MODE=authenticated PAPERCLIP_DEPLOYMENT_EXPOSURE=private
 +export HOST=127.0.0.1 PORT=3198 PAPERCLIP_BIND=loopback
 +export PAPERCLIP_AUTH_PUBLIC_BASE_URL=http://127.0.0.1:3198
